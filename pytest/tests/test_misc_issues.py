@@ -158,3 +158,54 @@ def test__regex_regex_in_command_parameter(client: Client):
     assert not client.auth.sudo.run(u.name, "Secret123", command="/bin/ls /root"), (
         f"Running ls /root as {u.name} using sudo passed!"
     )
+
+
+@pytest.mark.topology(KnownTopology.BareClient)
+@pytest.mark.ticket(jira=["RHEL-189002"])
+@pytest.mark.importance("critical")
+def test__regex_non_canonical_path(client: Client):
+    """
+    :title: RHEL-189002: Regex command matching must reject non-canonical paths
+    :setup:
+        1. Create user "user-1" with home directory /home/user-1
+        2. Install /usr/bin/whoami as an executable under /home/user-1/whoami
+        3. Create a sudo rule for user-1 with NOPASSWD regex ^/home/user-1/.*$
+    :steps:
+        1. Run sudo /home/user-1/whoami as user-1
+        2. Run sudo /bin/whoami as user-1
+        3. Run sudo /home/user-1/../../bin/whoami as user-1
+    :expectedresults:
+        1. Canonical path under the allowed prefix is executed successfully
+        2. Direct path outside the allowed prefix is denied
+        3. Traversal path that matches the regex before canonicalization is denied
+    :customerscenario: True
+    """
+    if (
+        client.host.compare_package_version({"major": 1, "minor": 9, "patch": "17", "prerelease": "p2"}, "sudo") < 0
+        or client.host.distro_major < 9
+    ):
+        pytest.skip("Sudo version is less than 1.9.17p2")
+    home = "/home/user-1"
+    u = client.user("user-1").add(uid=10001, password="Secret123", home=home)
+    client.host.conn.run(f"mkdir -p {home} && chown {u.name}:{u.name} {home}")
+    client.host.conn.run(f"install -m 0755 -o {u.name} -g {u.name} /usr/bin/whoami {home}/whoami")
+    client.sssd.common.local()
+    client.sssd.common.sudo()
+    client.sssd.start()
+    client.sudorule("user-1-regex").add(
+        user=u,
+        runasuser="root",
+        command=f"^{home}/.*$",
+        host="ALL",
+        nopasswd=True,
+    )
+    assert client.auth.sudo.run(u.name, command=f"{home}/whoami"), (
+        f"Running {home}/whoami as {u.name} using sudo failed!"
+    )
+    assert not client.auth.sudo.run(u.name, command="/bin/whoami"), (
+        f"Running /bin/whoami as {u.name} using sudo passed!"
+    )
+    assert not client.auth.sudo.run(u.name, command=f"{home}/../../bin/whoami"), (
+        f"Running {home}/../../bin/whoami as {u.name} using sudo passed; "
+        "non-canonical path bypass indicates RHEL-189002 is not fixed"
+    )
