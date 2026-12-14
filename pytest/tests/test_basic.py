@@ -925,10 +925,11 @@ def test_basic__hostname_excluded(client: Client, provider: GenericProvider, nam
     """
     :title: User is not allowed to run command on excluded host
     :setup:
-        1. Create user "user-1"
-        2. Create sudorule to allow "user-1" run /bin/ls except on excluded host
-        3. Create sudorule to allow "user-1" run /bin/df with different excluded host
-        4. Enable SSSD sudo responder and start SSSD
+        1. Set the machine hostname to the hostname from the multihost configuration
+        2. Create user "user-1"
+        3. Create sudorule to allow "user-1" run /bin/ls except on excluded host
+        4. Create sudorule to allow "user-1" run /bin/df with different excluded host
+        5. Enable SSSD sudo responder and start SSSD
     :steps:
         1. Run "sudo /bin/ls /root" as user-1
         2. Run "sudo /bin/df" as user-1
@@ -937,6 +938,27 @@ def test_basic__hostname_excluded(client: Client, provider: GenericProvider, nam
         2. User is able to run /bin/df as root
     :customerscenario: False
     """
+    expected_hostname = client.host.hostname
+
+    # The framework restores only the /etc/hostname file when a topology is torn down, the
+    # running hostname keeps whatever value the last topology set (e.g. "client.ad.test" left
+    # behind by the AD topology). Sudo matches a host pattern containing a dot against the
+    # machine FQDN, not against the hostname from the multihost configuration, so the machine
+    # hostname must be set back for the host exclusion to be effective. Remove this once
+    # sssd-test-framework restores the running hostname at topology teardown.
+    if client.hostnameutils.name != expected_hostname:
+        client.hostnameutils.name = expected_hostname
+
+    if name == "fqdn":
+        # The dotted exclusion can match only if the machine FQDN resolves to the expected
+        # hostname, skip instead of reporting a false sudo failure if it does not.
+        fqdn = client.hostnameutils.fqdn
+        if fqdn != expected_hostname:
+            pytest.skip(
+                f"Machine FQDN '{fqdn}' does not match the expected hostname '{expected_hostname}', "
+                "the excluded host pattern would not match."
+            )
+
     _setup_sudo(client, provider)
     u = provider.user("user-1").add()
     other_host = "other"
